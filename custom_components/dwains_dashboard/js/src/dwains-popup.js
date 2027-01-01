@@ -69,9 +69,51 @@ export async function popUp(title, card, large=false, style={}, fullscreen=false
           handlePopupCardRebuild(this._card, event, () => this._makeCard());
         }
 
+        connectedCallback() {
+          super.connectedCallback();
+          this._subscribeEntityStates();
+        }
+
         disconnectedCallback() {
           super.disconnectedCallback();
+          this._unsubscribeEntityStates();
           this._cardBuilds.invalidate();
+        }
+
+        // Since Home Assistant 2027.1, provideHass no longer sets a new hass
+        // when an entity state changes. The new states come from the
+        // frontend's "states" context instead. Older versions don't answer
+        // this request and keep setting a new hass on every state change.
+        _subscribeEntityStates() {
+          if (this._statesSubscription) return;
+          const subscription = { active: true };
+          this._statesSubscription = subscription;
+          const request = new Event("context-request", { bubbles: true, composed: true });
+          request.context = "states";
+          request.contextTarget = this;
+          request.subscribe = true;
+          request.callback = (states, unsubscribe) => {
+            if (!subscription.active) {
+              if (unsubscribe) unsubscribe();
+              return;
+            }
+            if (subscription.unsubscribe && subscription.unsubscribe !== unsubscribe) subscription.unsubscribe();
+            subscription.unsubscribe = unsubscribe;
+            // Skip states the current hass already holds, as on older versions.
+            const hass = this.hass;
+            const current = hass && Object.getOwnPropertyDescriptor(hass, "states");
+            if (!hass || !states || !current || current.value === states) return;
+            this.hass = { ...hass, states };
+          };
+          this.dispatchEvent(request);
+        }
+
+        _unsubscribeEntityStates() {
+          const subscription = this._statesSubscription;
+          if (!subscription) return;
+          this._statesSubscription = undefined;
+          subscription.active = false;
+          if (subscription.unsubscribe) subscription.unsubscribe();
         }
 
         async _applyStyles() {
